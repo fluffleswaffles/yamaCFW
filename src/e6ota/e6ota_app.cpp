@@ -8,6 +8,9 @@
 #include <in_sock.h>
 #include "e6ota.h"
 
+// the build's server (ota/server.url)
+extern "C" const char e6ota_url[];
+
 _LIT(KLog, "C:\\e6ota.log");
 _LIT(KUrlFile, "E:\\e6ota.url");
 _LIT(KNewDir, "E:\\e6ota\\new\\");
@@ -15,9 +18,11 @@ _LIT(KInstalled, "E:\\e6ota\\installed");
 _LIT(KStaged, "?:\\e6ota\\");
 _LIT(KCfwVersion, "Z:\\resource\\e6cfw.version");
 
-_LIT8(KDefaultUrl, "http://89.110.76.50/e6ota/");
 
 const TInt KNetSecs=60;
+const TInt KStallSecs=8;
+const TInt KStuckTries=4;
+const TInt KRecvBuf=4096;
 const TInt KAskSecs=60;
 const TInt KChunk=0x10000;
 const TUint KKeyOk=EKeyDevice3;
@@ -80,7 +85,9 @@ public:
 	TSize iSize;
 	TBool iUp;
 	TRequestStatus iEs;
-	CUi(): iDev(NULL), iGc(NULL), iBig(NULL), iSmall(NULL), iUp(EFalse){}
+	TRect iBut2[2];
+	TInt iNBut;
+	CUi(): iDev(NULL), iGc(NULL), iBig(NULL), iSmall(NULL), iUp(EFalse), iNBut(0){}
 	TInt Open(TBool aFront){
 		TInt r=iWs.Connect();
 		if(r!=KErrNone){return r;}
@@ -119,16 +126,73 @@ public:
 		iWs.Close();
 		iUp=EFalse;
 	}
+	// wraps at spaces, centred, as many lines as the box takes
 	void Centre(CFont* aFont, const TDesC& aText, const TRect& aBox, TRgb aColor){
-		if(!aFont){return;}
+		if(!aFont || !aText.Length()){return;}
+		TPtrC line[4];
+		TInt n=0, lh=aFont->HeightInPixels()*6/5, maxw=aBox.Width()*7/8;
+		TPtrC rest(aText);
+		while(rest.Length() && n<4){
+			TInt fit=Max(aFont->TextCount(rest, maxw), 1);
+			TInt cut=rest.Length();
+			if(fit<rest.Length()){
+				cut=rest.Left(fit+1).LocateReverse(' ');
+				if(cut<=0){cut=fit;}
+			}
+			line[n++].Set(rest.Left(cut));
+			rest.Set(rest.Mid(cut));
+			while(rest.Length() && rest[0]==' '){rest.Set(rest.Mid(1));}
+		}
 		iGc->UseFont(aFont);
 		iGc->SetPenColor(aColor);
 		iGc->SetBrushStyle(CGraphicsContext::ENullBrush);
-		TInt base=aBox.Height()/2+aFont->AscentInPixels()/2;
-		iGc->DrawText(aText, aBox, base, CGraphicsContext::ECenter);
+		TInt y=aBox.iTl.iY+(aBox.Height()-n*lh)/2;
+		for(TInt i=0; i<n; i++, y+=lh){
+			TRect r(aBox.iTl.iX, y, aBox.iBr.iX, y+lh);
+			iGc->DrawText(line[i], r, lh/2+aFont->AscentInPixels()/2, CGraphicsContext::ECenter);
+		}
 		iGc->DiscardFont();
 	}
-	void Draw(const TDesC& aMsg, const TDesC& aSub, TInt aPercent, const TDesC& aHint){
+	// "First|Second" or "Only": OK is the first, backspace the last
+	void Buttons(const TDesC& aLabels){
+		iNBut=0;
+		if(!aLabels.Length()){return;}
+		TInt w=iSize.iWidth, h=iSize.iHeight;
+		TPtrC l[2];
+		TInt bar=aLabels.Locate('|');
+		if(bar<0){l[0].Set(aLabels); iNBut=1;}
+		else{l[0].Set(aLabels.Left(bar)); l[1].Set(aLabels.Mid(bar+1)); iNBut=2;}
+		TInt bw=w*2/7, bh=h/7, y=h-bh-h/16;
+		for(TInt i=0; i<iNBut; i++){
+			TInt cx=(iNBut==1) ? w/2 : (i==0 ? w*3/10 : w*7/10);
+			TBool main=(iNBut==2 && i==0);
+			iBut2[i]=TRect(TPoint(cx-bw/2, y), TSize(bw, bh));
+			iGc->SetPenStyle(CGraphicsContext::ESolidPen);
+			iGc->SetPenSize(TSize(2, 2));
+			iGc->SetPenColor(main ? KRgbWhite : TRgb(0x80, 0x80, 0x80));
+			iGc->SetBrushStyle(CGraphicsContext::ESolidBrush);
+			iGc->SetBrushColor(main ? TRgb(0x20, 0x60, 0xc0) : TRgb(0x18, 0x18, 0x18));
+			iGc->DrawRect(iBut2[i]);
+			Centre(iSmall, l[i], iBut2[i], KRgbWhite);
+		}
+	}
+	// 1 = OK or the first of two buttons, 2 = backspace or the last button
+	TInt Pick(const TWsEvent& aE){
+		if(aE.Type()==EEventKey){
+			if(aE.Key()->iRepeats){return 0;}
+			TUint c=aE.Key()->iCode;
+			if(c==KKeyOk || c==EKeyEnter){return 1;}
+			if(c==EKeyBackspace || c==EKeyEscape || c==EKeyNo){return 2;}
+			return 0;
+		}
+		if(aE.Type()==EEventPointer && aE.Pointer()->iType==TPointerEvent::EButton1Up){
+			for(TInt i=0; i<iNBut; i++){
+				if(iBut2[i].Contains(aE.Pointer()->iPosition)){return (iNBut==2 && i==0) ? 1 : 2;}
+			}
+		}
+		return 0;
+	}
+	void Draw(const TDesC& aMsg, const TDesC& aSub, TInt aPercent, const TDesC& aButtons){
 		if(!iUp){return;}
 		TInt w=iSize.iWidth, h=iSize.iHeight;
 		iWin.Invalidate();
@@ -137,14 +201,16 @@ public:
 		iGc->SetBrushStyle(CGraphicsContext::ESolidBrush);
 		iGc->SetBrushColor(KRgbBlack);
 		iGc->Clear();
-		Centre(iBig, _L("Linux update"), TRect(TPoint(0, h/12), TSize(w, h/6)), TRgb(0xe0, 0xe0, 0xe0));
-		Centre(iSmall, aMsg, TRect(TPoint(0, h/3), TSize(w, h/8)), KRgbWhite);
-		Centre(iSmall, aSub, TRect(TPoint(0, h/3+h/8), TSize(w, h/8)), TRgb(0xa0, 0xa0, 0xa0));
+		Centre(iBig, _L("Linux update"), TRect(TPoint(0, h/16), TSize(w, h/7)), TRgb(0xe0, 0xe0, 0xe0));
+		Centre(iSmall, aMsg, TRect(TPoint(0, h/4), TSize(w, h/6)), KRgbWhite);
+		Centre(iSmall, aSub, TRect(TPoint(0, h/4+h/6), TSize(w, h/6)), TRgb(0xa0, 0xa0, 0xa0));
 		if(aPercent>=0){
-			TRect bar(TPoint(w/8, h*5/8), TSize(w*3/4, h/16));
+			TRect bar(TPoint(w/8, h*7/12), TSize(w*3/4, h/18));
 			iGc->SetPenStyle(CGraphicsContext::ESolidPen);
 			iGc->SetPenSize(TSize(2, 2));
 			iGc->SetPenColor(TRgb(0x60, 0x60, 0x60));
+			// Centre() leaves the brush empty
+			iGc->SetBrushStyle(CGraphicsContext::ESolidBrush);
 			iGc->SetBrushColor(TRgb(0x18, 0x18, 0x18));
 			iGc->DrawRect(bar);
 			TRect done(bar.iTl, TSize(bar.Width()*Min(aPercent, 100)/100, bar.Height()));
@@ -152,7 +218,7 @@ public:
 			iGc->SetBrushColor(TRgb(0x20, 0x60, 0xc0));
 			if(done.Width()>0){iGc->DrawRect(done);}
 		}
-		Centre(iSmall, aHint, TRect(TPoint(0, h*3/4), TSize(w, h/8)), TRgb(0xa0, 0xa0, 0xa0));
+		Buttons(aButtons);
 		iGc->Deactivate();
 		iWin.EndRedraw();
 		iWs.Flush();
@@ -162,12 +228,7 @@ public:
 		TWsEvent e;
 		iWs.GetEvent(e);
 		iWs.EventReady(&iEs);
-		if(e.Type()==EEventKey){
-			TUint c=e.Key()->iCode;
-			return (c==KKeyOk || c==EKeyEnter) ? 1 : 2;
-		}
-		if(e.Type()==EEventPointer && e.Pointer()->iType==TPointerEvent::EButton1Up){return 2;}
-		return 0;
+		return Pick(e);
 	}
 	TInt WaitKey(TInt aSecs){
 		for(TInt i=0; i<aSecs*10; i++){
@@ -178,7 +239,7 @@ public:
 		return 0;
 	}
 	void Say(const TDesC& aMsg, const TDesC& aSub, TInt aSecs){
-		Draw(aMsg, aSub, -1, _L("any key"));
+		Draw(aMsg, aSub, -1, _L("Exit"));
 		WaitKey(aSecs);
 	}
 };
@@ -352,11 +413,20 @@ public:
 	void Close(){
 		if(iOpen){iConn.Close(); iSs.Close(); iOpen=EFalse;}
 	}
-	static TInt Wait(TRequestStatus& aStatus, RSocket& aSock, TInt aWhat){
+	// after a stall the e6's wlan stays dead for minutes: bring the link down and up
+	TInt Reopen(){
+		TInt r=iOpen ? iConn.Stop() : KErrNone;
+		Lf(_L8("net: stop %d\n"), r);
+		Close();
+		User::After(2000000);
+		TUrl u=iUrl;
+		return Open(u);
+	}
+	static TInt Wait(TRequestStatus& aStatus, RSocket& aSock, TInt aWhat, TInt aSecs=KNetSecs){
 		RTimer t;
 		if(t.CreateLocal()!=KErrNone){User::WaitForRequest(aStatus); return aStatus.Int();}
 		TRequestStatus ts;
-		t.After(ts, TTimeIntervalMicroSeconds32(KNetSecs*1000000));
+		t.After(ts, TTimeIntervalMicroSeconds32(aSecs*1000000));
 		User::WaitForRequest(aStatus, ts);
 		TInt r;
 		if(aStatus==KRequestPending){
@@ -378,10 +448,12 @@ public:
 		RSocket s;
 		TInt r=s.Open(iSs, KAfInet, KSockStream, KProtocolInetTcp, iConn);
 		if(r!=KErrNone){return r;}
+		// the e6's wlan stalls on a fast stream: a small window keeps the server slow
+		TInt rb=s.SetOpt(KSORecvBuf, KSOLSocket, KRecvBuf);
 		TRequestStatus st;
 		s.Connect(iAddr, st);
 		r=Wait(st, s, 0);
-		Lf(_L8("http: connect %d\n"), r);
+		Lf(_L8("http: connect %d (rcvbuf %d)\n"), r, rb);
 		HBufC8* req=HBufC8::New(512+aRel.Length());
 		if(r==KErrNone && !req){r=KErrNoMemory;}
 		if(r==KErrNone){
@@ -404,7 +476,8 @@ public:
 			TPtr8 p=buf->Des();
 			TSockXfrLength len;
 			s.RecvOneOrMore(p, 0, st, len);
-			r=Wait(st, s, 2);
+			// some routes freeze a connection mid-body: the caller resumes on a new one
+			r=Wait(st, s, 2, inBody ? KStallSecs : KNetSecs);
 			if(r==KErrEof){r=KErrNone; break;}
 			if(r!=KErrNone){break;}
 			TPtrC8 data(p);
@@ -471,11 +544,11 @@ public:
 		TInt pc=iTotal ? (TInt)(iDone*100/iTotal) : 0;
 		if(pc!=iLast){
 			TBuf<32> sub;
-			sub.Format(_L("%d of %d MB"), (TInt)(iDone>>20), (TInt)(iTotal>>20));
-			iUi.Draw(iMsg, sub, pc, _L("any key: stop (it resumes next time)"));
+			sub.Format(_L("%d of %d MB, %d%%"), (TInt)(iDone>>20), (TInt)(iTotal>>20), pc);
+			iUi.Draw(iMsg, sub, pc, _L("Stop"));
 			iLast=pc;
 		}
-		return iUi.Key() ? KErrCancel : KErrNone;
+		return iUi.Key()==2 ? KErrCancel : KErrNone;
 	}
 };
 
@@ -487,7 +560,7 @@ static void UpdateMain(){
 	HBufC8* text=HBufC8::New(E6OTA_MAX_MANIFEST);
 	if(!url8 || !chunk || !text){ui.Say(_L("Out of memory"), KNullDesC, 10); ui.Close(); return;}
 	TPtr8 url=url8->Des();
-	if(ReadSmall(KUrlFile, url)!=KErrNone){url.Copy(KDefaultUrl);}
+	if(ReadSmall(KUrlFile, url)!=KErrNone){url.Copy(TPtrC8((const TUint8*)e6ota_url));}
 	url.TrimAll();
 	TUrl u;
 	TNet net;
@@ -530,7 +603,7 @@ static void UpdateMain(){
 			TBuf<160> url;
 			Show16(url, TPtrC8((const TUint8*)m.cfw_url));
 			msg.Format(_L("New CFW: e6cfw-%Lu, flash it from a computer"), m.cfw);
-			ui.Draw(msg, url, -1, _L("any key"));
+			ui.Draw(msg, url, -1, _L("Continue"));
 			ui.WaitKey(KAskSecs);
 		}
 		TUint64 installed=ReadSerial(KInstalled);
@@ -540,7 +613,7 @@ static void UpdateMain(){
 		TInt64 total=0;
 		for(TInt i=0; i<m.nfiles; i++){total+=(TInt64)m.file[i].size;}
 		sub.Format(_L("%S, %d MB"), &ver, (TInt)(total>>20));
-		ui.Draw(_L("A new Linux is available"), sub, -1, _L("OK: download and install, other key: not now"));
+		ui.Draw(_L("A new Linux is available"), sub, -1, _L("Download|Exit"));
 		if(ui.WaitKey(KAskSecs)!=1){L(_L8("not now\n")); goto done;}
 		gFs.MkDirAll(KNewDir);
 		TInt64 done=0;
@@ -561,8 +634,20 @@ static void UpdateMain(){
 			out.Seek(ESeekEnd, pos);
 			if((TUint64)have<f.size){
 				msg.Format(_L("Downloading %S"), &name);
-				TFileSink sink(out, ui, done+have, total, msg);
-				r=net.Get(TPtrC8((const TUint8*)f.path), have, (TInt64)f.size-have, sink);
+				TInt stuck=0;
+				for(;;){
+					TFileSink sink(out, ui, done+have, total, msg);
+					r=net.Get(TPtrC8((const TUint8*)f.path), have, (TInt64)f.size-have, sink);
+					if(r!=KErrTimedOut && r!=KErrEof){break;}
+					TInt now=0;
+					out.Size(now);
+					stuck=(now>have) ? 0 : stuck+1;
+					have=now;
+					if(stuck>=KStuckTries){break;}
+					Lf(_L8("http: resuming at %d\n"), have);
+					r=net.Reopen();
+					if(r!=KErrNone){break;}
+				}
 				if(r==KErrNotSupported){
 					out.SetSize(0);
 					pos=0;

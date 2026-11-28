@@ -40,3 +40,4 @@ Flash `out/e6cfw-N/RM-609` with yamaflash, UDA included
 ```
 
 The update key's public half has to be in `ota/key/` first (`ota/server/e6ota.py keygen`, see [ota/README.md](ota/README.md)).
+The update server is `ota/server.url`, or `E6OTA_URL=http://host:port/path/ ./build.sh` for one build.

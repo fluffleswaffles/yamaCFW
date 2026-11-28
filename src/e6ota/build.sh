@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # e6ota: the "Linux update" app, its registration, and a sis for testing from C:
-# the key: ota/key/e6ota_key.c, or E6OTA_KEY=<dir with it>
+# the key: ota/key/e6ota_key.c, or E6OTA_KEY=<dir with it>. the server: ota/server.url, or E6OTA_URL
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CFW="$(cd "$HERE/../.." && pwd)"
 OUT="$CFW/build/e6ota"
 source "$CFW/tools/symbuild.sh"
+source "$CFW/ota/url.sh"
 KEY="${E6OTA_KEY:-$CFW/ota/key}"
 [ -f "$KEY/e6ota_key.c" ] || { echo "e6ota: no $KEY/e6ota_key.c (ota/server/e6ota.py keygen)" >&2; exit 1; }
+URL="$(e6ota_url)" || exit 1
+mkdir -p "$OUT"
+echo "const char e6ota_url[] = \"$URL\";" > "$OUT/e6ota_url.c"
+echo "e6ota: server $URL"
 
-symexe e6ota 0xe1000095 NetworkServices+DiskAdmin+SwEvent \
-	"$HERE/e6ota_app.cpp $CFW/ota/c/e6ota.c $CFW/ota/c/tweetnacl.c $KEY/e6ota_key.c" \
+symexe e6ota 0xe1000095 NetworkServices+NetworkControl+DiskAdmin+SwEvent \
+	"$HERE/e6ota_app.cpp $CFW/ota/c/e6ota.c $CFW/ota/c/tweetnacl.c $KEY/e6ota_key.c $OUT/e6ota_url.c" \
 	"EFSRV WS32 GDI ESOCK" 0x5000 0x1000,0x200000
 
 A="$OUT/app"

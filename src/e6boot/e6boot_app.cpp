@@ -110,9 +110,11 @@ public:
 	CFont* iSmall;
 	TSize iSize;
 	TRect iBut[2];
+	TRect iBut2[2];
+	TInt iNBut;
 	TBool iUp;
 
-	CScreen(): iDev(NULL), iGc(NULL), iBig(NULL), iSmall(NULL), iUp(EFalse){}
+	CScreen(): iDev(NULL), iGc(NULL), iBig(NULL), iSmall(NULL), iNBut(0), iUp(EFalse){}
 
 	TInt Open(){
 		L(_L8("ws: connect\n"));
@@ -161,18 +163,75 @@ public:
 		iWs.Close();
 	}
 
+	// wraps at spaces, centred, as many lines as the box takes
 	void Centre(CFont* aFont, const TDesC& aText, const TRect& aBox, TRgb aColor){
-		if(!aFont){return;}
+		if(!aFont || !aText.Length()){return;}
+		TPtrC line[4];
+		TInt n=0, lh=aFont->HeightInPixels()*6/5, maxw=aBox.Width()*7/8;
+		TPtrC rest(aText);
+		while(rest.Length() && n<4){
+			TInt fit=Max(aFont->TextCount(rest, maxw), 1);
+			TInt cut=rest.Length();
+			if(fit<rest.Length()){
+				cut=rest.Left(fit+1).LocateReverse(' ');
+				if(cut<=0){cut=fit;}
+			}
+			line[n++].Set(rest.Left(cut));
+			rest.Set(rest.Mid(cut));
+			while(rest.Length() && rest[0]==' '){rest.Set(rest.Mid(1));}
+		}
 		iGc->UseFont(aFont);
 		iGc->SetPenColor(aColor);
 		iGc->SetBrushStyle(CGraphicsContext::ENullBrush);
-		TInt base=aBox.Height()/2+aFont->AscentInPixels()/2;
-		iGc->DrawText(aText, aBox, base, CGraphicsContext::ECenter);
+		TInt y=aBox.iTl.iY+(aBox.Height()-n*lh)/2;
+		for(TInt i=0; i<n; i++, y+=lh){
+			TRect r(aBox.iTl.iX, y, aBox.iBr.iX, y+lh);
+			iGc->DrawText(line[i], r, lh/2+aFont->AscentInPixels()/2, CGraphicsContext::ECenter);
+		}
 		iGc->DiscardFont();
+	}
+	// "First|Second" or "Only": OK is the first, backspace the last
+	void Buttons(const TDesC& aLabels){
+		iNBut=0;
+		if(!aLabels.Length()){return;}
+		TInt w=iSize.iWidth, h=iSize.iHeight;
+		TPtrC l[2];
+		TInt bar=aLabels.Locate('|');
+		if(bar<0){l[0].Set(aLabels); iNBut=1;}
+		else{l[0].Set(aLabels.Left(bar)); l[1].Set(aLabels.Mid(bar+1)); iNBut=2;}
+		TInt bw=w*2/7, bh=h/7, y=h-bh-h/16;
+		for(TInt i=0; i<iNBut; i++){
+			TInt cx=(iNBut==1) ? w/2 : (i==0 ? w*3/10 : w*7/10);
+			TBool main=(iNBut==2 && i==0);
+			iBut2[i]=TRect(TPoint(cx-bw/2, y), TSize(bw, bh));
+			iGc->SetPenStyle(CGraphicsContext::ESolidPen);
+			iGc->SetPenSize(TSize(2, 2));
+			iGc->SetPenColor(main ? KRgbWhite : TRgb(0x80, 0x80, 0x80));
+			iGc->SetBrushStyle(CGraphicsContext::ESolidBrush);
+			iGc->SetBrushColor(main ? TRgb(0x20, 0x60, 0xc0) : TRgb(0x18, 0x18, 0x18));
+			iGc->DrawRect(iBut2[i]);
+			Centre(iSmall, l[i], iBut2[i], KRgbWhite);
+		}
+	}
+	// 1 = OK or the first of two buttons, 2 = backspace or the last button
+	TInt Pick(const TWsEvent& aE){
+		if(aE.Type()==EEventKey){
+			if(aE.Key()->iRepeats){return 0;}
+			TUint c=aE.Key()->iCode;
+			if(c==KKeyOk || c==EKeyEnter){return 1;}
+			if(c==EKeyBackspace || c==EKeyEscape || c==EKeyNo){return 2;}
+			return 0;
+		}
+		if(aE.Type()==EEventPointer && aE.Pointer()->iType==TPointerEvent::EButton1Up){
+			for(TInt i=0; i<iNBut; i++){
+				if(iBut2[i].Contains(aE.Pointer()->iPosition)){return (iNBut==2 && i==0) ? 1 : 2;}
+			}
+		}
+		return 0;
 	}
 
 	// aSel: highlighted button, aSecs: countdown (<0 = none), aMsg: a message instead of the buttons
-	void Draw(TInt aSel, TInt aSecs, const TDesC& aMsg, const TDesC& aSub=KNullDesC){
+	void Draw(TInt aSel, TInt aSecs, const TDesC& aMsg, const TDesC& aSub=KNullDesC, const TDesC& aButtons=KNullDesC){
 		iWin.Invalidate();
 		iWin.BeginRedraw();
 		iGc->Activate(iWin);
@@ -186,6 +245,7 @@ public:
 			Centre(iSmall, aMsg, mid, KRgbWhite);
 			TRect sub(TPoint(0, iSize.iHeight/2), TSize(iSize.iWidth, iSize.iHeight/6));
 			Centre(iSmall, aSub, sub, TRgb(0xa0, 0xa0, 0xa0));
+			Buttons(aButtons);
 		}
 		else{
 			_LIT(KLinux, "Linux");
@@ -364,20 +424,16 @@ static TInt OpenPhone(RTelServer& aTel, RMobilePhone& aPhone){
 	return r;
 }
 
-// 0 nothing, 1 = OK/enter: start now, 2 = anything else: symbian
+// 0 nothing, 1 = start now, 2 = symbian
 static TInt Key(CScreen& aS, TRequestStatus& aEs){
 	if(aEs==KRequestPending){return 0;}
 	TWsEvent e;
 	aS.iWs.GetEvent(e);
 	aS.iWs.EventReady(&aEs);
-	if(e.Type()==EEventKey){
-		TUint c=e.Key()->iCode;
-		Lf(_L8("key %x\n"), c);
-		return (c==KKeyOk || c==EKeyEnter) ? 1 : 2;
-	}
-	if(e.Type()==EEventPointer && e.Pointer()->iType==TPointerEvent::EButton1Up){L(_L8("tap\n")); return 2;}
 	if(e.Type()==EEventFocusLost){L(_L8("focus lost\n"));}
-	return 0;
+	TInt k=aS.Pick(e);
+	if(k){Lf(_L8("pick %d\n"), k);}
+	return k;
 }
 
 static TInt WaitNetwork(CScreen& s){
@@ -409,9 +465,7 @@ static TInt WaitNetwork(CScreen& s){
 			Lf(_L8("net: %d s %S\n"), sec, &t8);
 			last=text;
 		}
-		TBuf<80> sub;
-		sub.Format(_L("%S - OK: start now, other key: Symbian"), &text);
-		s.Draw(-1, -1, _L("Starting Linux..."), sub);
+		s.Draw(-1, -1, _L("Starting Linux..."), text, _L("Start now|Symbian"));
 		go=(stable>=KNetStable);
 		if(nosim>=KNoSimStable){break;}
 		for(TInt i=0; i<10 && !go && !cancel; i++){
@@ -428,8 +482,8 @@ static TInt WaitNetwork(CScreen& s){
 		for(TInt t=KNoSimGoSecs*10; t>0; t--){
 			if(t%10==0){
 				TBuf<48> sub;
-				sub.Format(_L("Linux in %d s, other key: Symbian"), t/10);
-				s.Draw(-1, -1, _L("No SIM card"), sub);
+				sub.Format(_L("Linux in %d s"), t/10);
+				s.Draw(-1, -1, _L("No SIM card"), sub, _L("Start now|Symbian"));
 			}
 			User::After(100000);
 			TInt k=Key(s, es);

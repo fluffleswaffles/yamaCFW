@@ -62,7 +62,7 @@ The serial is `yyyymmddNN`, and clients refuse anything not newer than what they
 ## Symbian: "Linux update"
 
 The app is in the menu, and also in ROM with the CFW.
-- The server's URL comes from `E:\e6ota.url` (one line, `http://host[:port]/path/`). The build has a default too (`KDefaultUrl` in `e6ota_app.cpp`).
+- The server's URL is built in from `ota/server.url` (or `E6OTA_URL=... ./build.sh`). `E:\e6ota.url` overrides it on a phone, one line, `http://host[:port]/path/`.
 - It connects through the phone's access points; Symbian asks which one if there's no default.
 - It shows the new version and size, and OK downloads.
 - When the manifest names a newer CFW than `Z:\resource\e6cfw.version`, it says so first. Flashing still needs a computer.
@@ -93,7 +93,7 @@ ota/linux/build.sh ota/key          # -> build/ota/linux/e6ota-verify (armv6 mus
 |---|---|
 | `e6ota-verify` | `/usr/libexec/e6ota/e6ota-verify` |
 | `e6-update` | `/usr/bin/e6-update` |
-| the server URL | `/etc/e6ota.url` |
+| `e6ota.url` (from `ota/server.url`) | `/etc/e6ota.url` |
 
 Usage:
 - `e6-update` asks first.
