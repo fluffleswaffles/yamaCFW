@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# e6ota: the "Linux update" app, its registration, and a sis for testing from C:
+# the key: ota/key/e6ota_key.c, or E6OTA_KEY=<dir with it>
+HERE="$(cd "$(dirname "$0")" && pwd)"
+CFW="$(cd "$HERE/../.." && pwd)"
+OUT="$CFW/build/e6ota"
+source "$CFW/tools/symbuild.sh"
+KEY="${E6OTA_KEY:-$CFW/ota/key}"
+[ -f "$KEY/e6ota_key.c" ] || { echo "e6ota: no $KEY/e6ota_key.c (ota/server/e6ota.py keygen)" >&2; exit 1; }
+
+symexe e6ota 0xe1000095 NetworkServices+DiskAdmin+SwEvent \
+	"$HERE/e6ota_app.cpp $CFW/ota/c/e6ota.c $CFW/ota/c/tweetnacl.c $KEY/e6ota_key.c" \
+	"EFSRV WS32 GDI ESOCK" 0x5000 0x1000,0x200000
+
+A="$OUT/app"
+rm -rf "$A"
+mkdir -p "$A/private/10003a3f/import/apps" "$A/resource/apps"
+python2 "$CFW/tools/mkappreg.py" "$WT/ensymble" e1000095 e6ota_0xe1000095 "Linux update" "$A"
+mv "$A/e6ota_0xe1000095_reg.rsc" "$A/private/10003a3f/import/apps/"
+mv "$A/e6ota_0xe1000095_loc.rsc" "$A/resource/apps/"
+symsis e6ota 0xe1000095 "$A"

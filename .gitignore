@@ -1,0 +1,5 @@
+/build/
+/out/
+/ref/
+__pycache__/
+/ota/key/e6ota.key

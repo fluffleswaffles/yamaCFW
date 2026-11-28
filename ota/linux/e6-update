@@ -1,0 +1,93 @@
+#!/bin/sh
+# e6-update [-y|-c]: stages the newest kernel on the sd card, symbian installs it
+# at the next boot (linux never writes E:). server: /etc/e6ota.url or $E6OTA_URL
+set -eu
+VERIFY=/usr/libexec/e6ota/e6ota-verify
+URL="${E6OTA_URL:-$(cat /etc/e6ota.url 2>/dev/null || true)}"
+URL="${URL%/}"
+YES=0
+CHECK=0
+case "${1:-}" in
+	-y) YES=1;;
+	-c) CHECK=1;;
+	"") ;;
+	*) echo "usage: e6-update [-y|-c]" >&2; exit 2;;
+esac
+[ -n "$URL" ] || { echo "e6-update: no server, put its url in /etc/e6ota.url" >&2; exit 2; }
+
+say(){ echo "e6-update: $*"; }
+die(){ echo "e6-update: $*" >&2; exit 1; }
+
+T=$(mktemp -d)
+MNT=
+cleanup(){
+	rm -rf "$T"
+	if [ -n "$MNT" ]; then sync; umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true; fi
+}
+trap cleanup EXIT INT TERM
+
+say "checking $URL"
+wget -q -T 30 -O "$T/manifest" "$URL/manifest" || die "can't get $URL/manifest"
+"$VERIFY" "$T/manifest" > "$T/info" || die "the server's manifest doesn't verify, not using it"
+serial=$(sed -n 's/^serial //p' "$T/info")
+version=$(sed -n 's/^version //p' "$T/info")
+cfw=$(sed -n 's/^cfw //p' "$T/info")
+[ -n "$cfw" ] && say "newest cfw: e6cfw-${cfw% *} (${cfw#* }), flashing it needs a computer"
+
+# never the internal emmc
+card=
+for b in /sys/block/mmcblk*; do
+	[ "$(cat "$b/device/type" 2>/dev/null)" = SD ] || continue
+	p="/dev/$(basename "$b")p1"
+	[ -b "$p" ] && card=$p && break
+done
+[ -n "$card" ] || die "no sd card: the update is staged there for symbian to install"
+dir=$(awk -v d="$card" '$1 == d {print $2; exit}' /proc/mounts)
+if [ -z "$dir" ]; then
+	MNT=/run/e6ota-card
+	mkdir -p "$MNT"
+	mount -t vfat -o rw,noatime "$card" "$MNT" || die "can't mount $card"
+	dir=$MNT
+elif awk -v d="$card" '$1 == d {print $4; exit}' /proc/mounts | grep -q '^ro\b\|,ro\b\|^ro,'; then
+	die "$card is mounted read only at $dir"
+fi
+S="$dir/e6ota"
+
+installed=$(cat "$S/installed" 2>/dev/null || echo 0)
+staged=$(sed -n 's/^serial //p' "$S/manifest" 2>/dev/null || echo 0)
+say "server: $version (serial $serial), installed: $installed${staged:+, staged: $staged}"
+if [ "$serial" -le "$installed" ]; then say "up to date"; exit 0; fi
+if [ "$serial" -le "$staged" ]; then say "already staged, boot symbian to install it"; exit 0; fi
+[ "$CHECK" = 1 ] && { say "newer one available"; exit 0; }
+
+need=0
+while read -r k name size path; do
+	[ "$k" = file ] && need=$((need + size))
+done < "$T/info"
+free=$(df -k "$dir" | awk 'NR == 2 {print $4 * 1024}')
+[ "$free" -gt "$need" ] || die "not enough space on the card ($need bytes needed)"
+if [ "$YES" != 1 ]; then
+	printf 'e6-update: download %s (%d MB) and stage it? [y/N] ' "$version" $((need >> 20))
+	read -r a
+	case "$a" in y|Y|yes) ;; *) say "cancelled"; exit 0;; esac
+fi
+
+P="$S/.part"
+mkdir -p "$P"
+rm -f "$S/manifest"
+while read -r k name size path; do
+	[ "$k" = file ] || continue
+	say "downloading $name ($size bytes)"
+	wget -q -c -T 60 -O "$P/$name" "$URL/$path" || die "download of $name failed, run e6-update again to resume"
+done < "$T/info"
+"$VERIFY" "$T/manifest" "$P" > /dev/null || { rm -rf "$P"; die "the download doesn't match the manifest, deleted it"; }
+while read -r k name size path; do
+	[ "$k" = file ] && mv -f "$P/$name" "$S/$name"
+done < "$T/info"
+rmdir "$P"
+sync
+cp "$T/manifest" "$S/manifest.new"
+sync
+mv -f "$S/manifest.new" "$S/manifest"
+sync
+say "staged $version: reboot, symbian installs it before the boot menu"
