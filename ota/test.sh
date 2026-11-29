@@ -70,7 +70,7 @@ sign "e6ota 1\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 1 "no seri
 sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 0 "a minimal valid one" "$T/verify" "$T/m"
 
 # a release with e6bfix: manifest for the old clients, manifest.2 with the pair for the new
-head -c 14000 /dev/urandom > "$T/e6bfix_0xe1000024.exe"
+{ printf 'hold: holding'; head -c 14000 /dev/urandom; } > "$T/e6bfix_0xe1000024.exe"
 head -c 19000 /dev/urandom > "$T/e6bfix.ldd"
 python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 2" --bfix "$T/e6bfix_0xe1000024.exe" "$T/e6bfix.ldd" \
 	"$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
@@ -84,4 +84,36 @@ echo "ok release with e6bfix: manifest + manifest.2 (serial $S2)"
 python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 3" "$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
 "$T/verify" "$T/www/manifest.2" | grep -q e6bfix && fail "a release without e6bfix still lists it"
 echo "ok a later release without e6bfix: manifest.2 has none"
+
+# e6bfix.sis: the pair is taken out of it, but only a loader with hold mode
+mksis(){ python3 - "$@" <<'PY'
+import struct, sys, zlib
+f = lambda k, d: struct.pack("<II", k, len(d)) + d + b"\0" * (-len(d) % 4)
+arr = lambda k, items: f(2, struct.pack("<I", k) + b"".join(struct.pack("<I", len(d)) + d + b"\0" * (-len(d) % 4) for d in items))
+comp = lambda d: f(3, struct.pack("<IQ", 1, len(d)) + zlib.compress(d))
+files = [(t, open(p, "rb").read()) for t, p in zip(sys.argv[2::2], sys.argv[3::2])]
+descs = [f(1, ("!:" + t).encode("utf-16-le")) + f(1, b"") + f(25, b"") + struct.pack("<IIQQI", 1, 0, len(d), len(d), i)
+	for i, (t, d) in enumerate(files)]
+ctl = f(13, f(28, arr(24, descs)))
+data = f(30, arr(31, [arr(32, [comp(d) for _, d in files])]))
+open(sys.argv[1], "wb").write(struct.pack("<IIII", 0x10201a7a, 0, 0xe1000024, 0) + f(12, comp(ctl) + data))
+PY
+}
+mksis "$T/new.sis" '\sys\bin\e6bfix_0xe1000024.exe' "$T/e6bfix_0xe1000024.exe" '\sys\bin\e6bfix.ldd' "$T/e6bfix.ldd"
+python3 "$HERE/server/e6ota.py" release "$T/rel" "$T/e6bfix.ldd" "$T/Image" 2>/dev/null && fail "release without dtb and sis"
+printf '\xd0\x0d\xfe\xed' > "$T/e6.dtb"; head -c 32 /dev/zero >> "$T/e6.dtb"
+printf 'Linux version 6.12.0+' >> "$T/Image"
+python3 "$HERE/server/e6ota.py" release "$T/rel" "$T/new.sis" "$T/e6.dtb" "$T/Image" | grep -q "and e6bfix (from the sis)" || fail "release of a hold sis"
+cmp -s "$T/rel/e6bfix.sis" "$T/new.sis" && cmp -s "$T/rel/Image" "$T/Image" || fail "release copies the files"
+python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 4" --sis "$T/new.sis" "$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
+S4=$(sed -n 's/^serial //p' "$T/www/manifest.2")
+cmp -s "$T/www/$S4/e6bfix.exe" "$T/e6bfix_0xe1000024.exe" && cmp -s "$T/www/$S4/e6bfix.ldd" "$T/e6bfix.ldd" || fail "the pair from the sis"
+echo "ok e6bfix.sis with hold mode: the pair goes into manifest.2"
+head -c 14000 /dev/urandom > "$T/old.exe"
+mksis "$T/old.sis" '\sys\bin\e6bfix_0xe1000024.exe' "$T/old.exe" '\sys\bin\e6bfix.ldd' "$T/e6bfix.ldd"
+python3 "$HERE/server/e6ota.py" release "$T/rel" "$T/old.sis" "$T/e6.dtb" "$T/Image" | grep -q "without hold mode" || fail "release warns about an old sis"
+python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 5" --sis "$T/old.sis" "$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
+"$T/verify" "$T/www/manifest.2" | grep -q e6bfix && fail "an e6bfix without hold mode got into manifest.2"
+python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 6" --bfix "$T/old.exe" "$T/e6bfix.ldd" "$T/www" "$T/Image" "$T/e6.dtb" 2>/dev/null && fail "publish --bfix of an old exe"
+echo "ok e6bfix without hold mode: left out (sis) or refused (--bfix)"
 echo "all ok"

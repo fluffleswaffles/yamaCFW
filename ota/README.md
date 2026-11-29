@@ -5,7 +5,16 @@
 Releases come from GitHub, and everyone can check that what the phones get is exactly what's there.
 
 1. `ota/github/e6ota-sign.yml` goes to rapuyama-linux as `.github/workflows/`, and `ota/server/e6ota.py` as `.github/e6ota/e6ota.py`. `e6ota.key`'s content goes into the repo secret `E6OTA_KEY`.
-2. Every published `-e6` release gets signed: the workflow adds an `e6ota-manifest` asset with the hashes of its `Image` and `e6.dtb`, and the newest e6cfw release number.
+2. Every published `-e6` release gets signed: the workflow adds an `e6ota-manifest` asset with the hashes of its `Image` and `e6.dtb`, and the newest e6cfw release number. When its `e6bfix.sis` has a loader with hold mode (what e6cfw-5's boot menu needs), the workflow also takes `e6bfix.exe` and `e6bfix.ldd` out of it, uploads them, and signs them into `e6ota-manifest.2`. An older loader is left out, so it can't break the menu.
+
+To put a release together, `release` checks the three files and copies them into one folder, under the names the workflow wants:
+
+```sh
+python3 .github/e6ota/e6ota.py release out/v0.06 linux/kernel/build-vc/arch/arm/boot/Image \
+	linux/kernel/build-vc/e6-vc-565.dtb work/e6cfw/build/e6bfix/e6bfix.sis
+```
+
+It tells a zImage from the Image, and says whether the sis carries the loader to phones. Attach the three files to a release with a tag ending in `-e6`. `work/e6cfw/tools/mke6bfix.sh` builds that `e6bfix.sis`.
 3. The servers mirror it, from cron:
 
 ```sh
@@ -67,7 +76,7 @@ python3 ota/server/e6ota.py prune www/ --keep 3
 ```
 
 `publish` makes the release folder first and replaces `manifest.2`, then `manifest`, atomically last.
-On GitHub, attach the pair as the assets `e6bfix.exe` and `e6bfix.ldd`, and the workflow signs it into `e6ota-manifest.2`. Publish locally and `rsync` the folder to the server, or run it there with the key copied in only for the occasion.
+`--sis e6bfix.sis` takes the pair out of the sis instead. Either way an e6bfix without hold mode isn't published. On GitHub, attaching `e6bfix.sis` is enough (above). Publish locally and `rsync` the folder to the server, or run it there with the key copied in only for the occasion.
 
 The serial is `yyyymmddNN`, and clients refuse anything not newer than what they have: an old signed release can't be pushed back onto a phone. To roll back on purpose, publish the old files again as a new release.
 

@@ -8,14 +8,22 @@ here = os.path.dirname(os.path.abspath(__file__))
 ref = os.path.join(here, "..", "ref")
 out = os.path.join(here, "..", "build", "gstage")
 REPOS = ("graphics", "textandloc", "devicesrv", "persistentdata", "ossrv", "cellularsrv", "commsfw", "networkingsrv")
-SKIP = ("/test", "/tsrc", "winscw", "/tef", "/example", "/.git", "/doc")
+SKIP = ("test", "tsrc", "winscw", "tef", "example", ".git", "doc")
 HDR = (".h", ".inl", ".hrh", ".rh", ".pan")
 n = 0
+
+
+def skipped(base, d):
+	# by path component, not substring: "/doc" would also match /home/*/Documents
+	rel = os.path.relpath(d, base).split(os.sep)
+	return any(x.lower() in SKIP for x in rel)
 
 
 def link(src, rel):
 	global n
 	dst = os.path.join(out, rel.lower())
+	if os.path.lexists(dst) and not os.path.exists(dst):
+		os.unlink(dst)  # a stale link (the tree was moved/copied)
 	if os.path.lexists(dst) or not os.path.isfile(src):
 		return
 	os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -46,8 +54,9 @@ def find_ci(base, rel):
 
 macro = re.compile(r"(?:SYMBIAN_)?(?:OS|MW|APP)_LAYER_(?:PUBLIC|PLATFORM|SDK|DOMAIN)?_?EXPORT_PATH\(([^)]*)\)", re.I)
 for r in REPOS:
-	for d, ds, fs in os.walk(os.path.join(ref, r)):
-		if any(x in d.lower() for x in SKIP):
+	base = os.path.join(ref, r)
+	for d, ds, fs in os.walk(base):
+		if skipped(base, d):
 			continue
 		for f in fs:
 			if f.lower() != "bld.inf":
@@ -77,8 +86,9 @@ for r in REPOS:
 					link(src, dst.strip().lstrip("/"))
 
 for r in REPOS:
-	for d, ds, fs in os.walk(os.path.join(ref, r)):
-		if any(x in d.lower() for x in SKIP):
+	base = os.path.join(ref, r)
+	for d, ds, fs in os.walk(base):
+		if skipped(base, d):
 			continue
 		for f in fs:
 			if f.lower().endswith(HDR):

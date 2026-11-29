@@ -33,6 +33,6 @@ git --git-dir="$(gitdir linux/kernel/linux)" archive "$(sub linux/kernel/linux)"
 	RB_BUILD_ROOT="$R/out" RB_SIS_OUT="$R/out" \
 	./build_app.sh e6bfix boot_app.cpp 0xe1000024) 2>&1 | grep -E "^>>|error:" || true
 mkdir -p "$B/e6bfix"
-cp "$R/out/e6bfix/e6bfix_0xe1000024.exe" "$R/out/e6bfix/e6bfix.ldd" "$B/e6bfix/"
+cp "$R/out/e6bfix/e6bfix_0xe1000024.exe" "$R/out/e6bfix/e6bfix.ldd" "$R/out/e6bfix.sis" "$B/e6bfix/"
 grep -q "hold: holding" "$B/e6bfix/e6bfix_0xe1000024.exe" || { echo "e6bfix without hold mode: is linux/stage0 up to date?" >&2; exit 1; }
 ls -la "$B/e6bfix"

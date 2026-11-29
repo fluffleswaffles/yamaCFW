@@ -10,6 +10,22 @@
 set -e
 CFW="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$CFW/../.." && pwd)"
+# ensymble and mkappreg are python2. on a host without it, run them in the
+# python 2.7 image with the tree at the same path (the symbian-build container
+# has python2, so this is only for running the build on the host)
+if ! command -v python2 >/dev/null 2>&1; then
+	ENGINE="${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}"
+	[ -n "$ENGINE" ] || { echo "python2 is needed, and neither podman nor docker is here" >&2; exit 1; }
+	OPTS=""
+	[ "$(basename "$ENGINE")" = podman ] && OPTS="--userns=keep-id"
+	mkdir -p "$CFW/build/bin"
+	cat > "$CFW/build/bin/python2" <<EOF
+#!/usr/bin/env bash
+exec "$ENGINE" run --rm $OPTS --security-opt label=disable -v "$ROOT:$ROOT" -w "\$PWD" docker.io/library/python:2.7 python "\$@"
+EOF
+	chmod +x "$CFW/build/bin/python2"
+	export PATH="$CFW/build/bin:$PATH"
+fi
 KH="$CFW/build/kernelhwsrv"
 if [ ! -f "$KH/kernel/eka/include/e32std.h" ]; then
 	commit="$(git -C "$ROOT" ls-tree HEAD symbian/oss.FCL.sf.os.kernelhwsrv | awk '{print $3}')"
@@ -27,7 +43,8 @@ SYMCTL="$ROOT/work/symctl"
 REF="$CFW/ref"
 # own copy of driver/mkstage.sh's header tree (driver/stage links into the empty submodule)
 STAGE="$CFW/build/stage"
-if [ ! -f "$STAGE/exec_user.h" ]; then
+# a stage copied from another path has links pointing there: rebuild it
+if [ ! -e "$STAGE/exec_user.h" ] || [ ! -e "$STAGE/e32std.h" ]; then
 	INCD="$EKA/include"
 	rm -rf "$STAGE"; mkdir -p "$STAGE"
 	(cd "$INCD" && find . -type f \( -name '*.h' -o -name '*.inl' \)) | while read -r f; do
