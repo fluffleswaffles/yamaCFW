@@ -47,7 +47,7 @@ int main(int argc, char **argv){
 		fprintf(stderr, "e6ota-verify: %s: %s\n", argv[1], e6ota_error(r));
 		return 1;
 	}
-	printf("serial %llu\nversion %s\n", m.serial, m.version);
+	printf("format %d\nserial %llu\nversion %s\n", m.format, m.serial, m.version);
 	if(m.source[0]){printf("source %s\n", m.source);}
 	if(m.cfw){printf("cfw %llu %s\n", m.cfw, m.cfw_url);}
 	for(i = 0; i < m.nfiles; i++){

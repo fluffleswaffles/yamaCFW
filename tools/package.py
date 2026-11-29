@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """packages the cfw as a complete flash set"""
 
+import argparse
 import hashlib
 import os
 import re
@@ -11,11 +12,12 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import cfwmod  # noqa: E402
+
 CFW = HERE.parent
 BASE_DIR = CFW.parents[1] / "firmware/cfw-rm609/RM-609"
 OUT = CFW / "out"
-ROFS2_NAME = "RM-609_111.140.0058_43.01_Americas_QW3_79_prd.rofs2.fpsx"
-UDA_NAME = "RM-609_111.140.0058_U13.01_79.uda.fpsx"
 
 CHANGES = """\
 - boot menu before the desktop: Linux / Symbian, 5 s, then Symbian
@@ -31,6 +33,9 @@ CHANGES = """\
 - "Linux update": downloads a signed Image + e6.dtb over plain http from the
   server in E:\\e6ota.url and installs it. an update linux's e6-update staged on
   the memory card is installed before the menu (ota/README.md)
+- the linux loader (e6bfix) updates over the air too: from manifest.2, through
+  e6bfixup into C:\\sys\\bin, where e6boot looks before the rom's copy
+- menu buttons: words don't break any more ("Symbia/n")
 """
 
 
@@ -62,9 +67,27 @@ def vpl_files(vpl):
 	return out
 
 
+def one(base_dir, suffix, required=True):
+	hits = sorted(f for f in base_dir.iterdir() if f.is_file() and f.name.lower().endswith(suffix))
+	if len(hits) > 1 or (required and not hits):
+		raise SystemExit("%s: expected one *%s, found %d" % (base_dir, suffix, len(hits)))
+	return hits[0] if hits else None
+
+
 def main():
-	if len(sys.argv) > 1:
-		name = sys.argv[1]
+	ap = argparse.ArgumentParser()
+	ap.add_argument("name", nargs="?", help="default: the next free e6cfw-N (needed with --base-dir)")
+	ap.add_argument("--base-dir", type=Path, help="someone's own RM-609 flash set to put the cfw on")
+	ap.add_argument("--module", type=Path, help="an exported module instead of build/")
+	ap.add_argument("--version", help="the cfw number, default: N from e6cfw-N")
+	ap.add_argument("--keep", action="append", default=[], help="see mkrofs2.py")
+	a = ap.parse_args()
+	base_dir = a.base_dir or BASE_DIR
+	own = a.base_dir is not None
+	if a.name:
+		name = a.name
+	elif own:
+		raise SystemExit("name the set when it's built on your own firmware")
 	else:
 		n = 1
 		while (OUT / ("e6cfw-%d" % n)).exists():
@@ -73,20 +96,47 @@ def main():
 	dest = OUT / name / "RM-609"
 	if dest.parent.exists():
 		raise SystemExit("already there: %s" % dest.parent)
+	num = re.fullmatch(r"e6cfw-(\d+)", name)
+	version = a.version or (num.group(1) if num else "0")
+
+	core = one(base_dir, ".core.fpsx")
+	have = cfwmod.core_version(core)
+	if have != cfwmod.CORE:
+		raise SystemExit("%s: core %s, the cfw needs %s (e6bfix.ldd is built for that kernel)"
+		                 % (core.name, have or "unknown", cfwmod.CORE))
+	rofs2_base, uda_base = one(base_dir, ".rofs2.fpsx"), one(base_dir, ".uda.fpsx", required=False)
 
 	rofs2 = OUT / "rofs2-e6cfw.fpsx"
-	num = re.fullmatch(r"e6cfw-(\d+)", name)
-	subprocess.run([sys.executable, str(HERE / "mkrofs2.py"), str(rofs2), num.group(1) if num else "0"], check=True)
-	uda = OUT / "uda-e6cfw.fpsx"
-	subprocess.run([sys.executable, str(HERE / "mkuda.py"), str(uda)], check=True)
+	cmd = [sys.executable, str(HERE / "mkrofs2.py"), "--base", str(rofs2_base), str(rofs2), version]
+	if a.module:
+		cmd += ["--module", str(a.module)]
+	for k in a.keep:
+		cmd += ["--keep", k]
+	subprocess.run(cmd, check=True)
+	uda, uda_note = None, "no uda in the base"
+	if uda_base:
+		uda = OUT / "uda-e6cfw.fpsx"
+		r = subprocess.run([sys.executable, str(HERE / "mkuda.py"), "--base", str(uda_base), str(uda)],
+		                   capture_output=True, text=True)
+		print(r.stdout, end="")
+		if r.returncode == 0:
+			uda_note = "the uda is slimmed (tools/mkuda.py)"
+		elif own:
+			# someone else's C: content: theirs as it was, not half slimmed
+			uda = None
+			why = r.stderr.strip().splitlines()[-1].split(": [")[0]
+			uda_note = "the uda is the base's own, not slimmed (%s)" % why
+			print(uda_note)
+		else:
+			raise SystemExit(r.stderr)
 
 	dest.mkdir(parents=True)
-	for f in sorted(BASE_DIR.iterdir()):
+	for f in sorted(base_dir.iterdir()):
 		if not f.is_file():
 			continue
 		target = dest / f.name
-		if f.name in (ROFS2_NAME, UDA_NAME):
-			shutil.copyfile(rofs2 if f.name == ROFS2_NAME else uda, target)
+		if f == rofs2_base or (f == uda_base and uda):
+			shutil.copyfile(rofs2 if f == rofs2_base else uda, target)
 			continue
 		try:
 			os.link(f, target)
@@ -98,13 +148,13 @@ def main():
 		raise SystemExit("expected one vpl, found %d" % len(vpls))
 	listed = vpl_files(vpls[0])
 	names = {n for n, _ in listed}
-	if ROFS2_NAME not in names:
+	if rofs2_base.name not in names:
 		raise SystemExit("the vpl doesn't list the rofs2")
 	absent, checked = [], 0
 	for fname, want in listed:
 		p = dest / fname
 		if not p.is_file():
-			if (BASE_DIR / fname).exists():
+			if (base_dir / fname).exists():
 				raise SystemExit("not copied: " + fname)
 			absent.append(fname)
 			continue
@@ -112,14 +162,18 @@ def main():
 			if crc(p) != want:
 				raise SystemExit("crc mismatch: %s (vpl %08x)" % (fname, want))
 			checked += 1
-	for n in (ROFS2_NAME, UDA_NAME):
+	for n in [rofs2_base.name] + ([uda_base.name] if uda else []):
 		if crc(dest / n) != dict(listed)[n]:
 			raise SystemExit("the cfw's %s doesn't carry the vpl's crc" % n)
 
 	(dest.parent / "CFW.txt").write_text(
-		"%s: flash the RM-609 folder with yamaflash, UDA included (wipes C:)\n"
-		"base: firmware/cfw-rm609/RM-609, only the rofs2 and the uda differ\n\n%s"
-		% (name, CHANGES))
+		"%s: flash the RM-609 folder with yamaflash\n"
+		"  with the UDA: a clean install, wipes C:\n"
+		"  without it:   an update, C: (apps, settings, messages) stays\n"
+		"base: %s, core %s; only the rofs2%s\n"
+		"%s\n\n%s"
+		% (name, base_dir if own else "firmware/cfw-rm609/RM-609", have,
+		   " and the uda differ" if uda else " differs", uda_note, CHANGES))
 	sums = ["%s  RM-609/%s" % (sha256(f), f.name) for f in sorted(dest.iterdir())]
 	(dest.parent / "SHA256SUMS").write_text("\n".join(sums) + "\n")
 	print("%s: %d files, %d crcs checked against the vpl" % (dest.parent, len(sums), checked))

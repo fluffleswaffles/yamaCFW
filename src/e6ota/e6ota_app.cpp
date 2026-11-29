@@ -1,5 +1,6 @@
 // e6ota: "Linux update". checks the server in E:\e6ota.url, downloads the signed
-// Image + e6.dtb and installs them. "apply": installs what e6-update staged on the card
+// Image + e6.dtb (+ the e6bfix pair, through e6bfixup) and installs them.
+// "apply": installs what e6-update staged on the card
 
 #include <e32std.h>
 #include <f32file.h>
@@ -17,6 +18,7 @@ _LIT(KNewDir, "E:\\e6ota\\new\\");
 _LIT(KInstalled, "E:\\e6ota\\installed");
 _LIT(KStaged, "?:\\e6ota\\");
 _LIT(KCfwVersion, "Z:\\resource\\e6cfw.version");
+_LIT(KBfixup, "e6bfixup_0xe1000096.exe");
 
 
 const TInt KNetSecs=60;
@@ -73,6 +75,18 @@ static TBool Exists(const TDesC& aName){
 	return gFs.Entry(aName, e)==KErrNone;
 }
 
+static TInt Widest(CFont* aFont, const TDesC& aText){
+	TInt w=0;
+	TPtrC rest(aText);
+	while(rest.Length()){
+		TInt sp=rest.Locate(' ');
+		if(sp<0){sp=rest.Length();}
+		w=Max(w, aFont->TextWidthInPixels(rest.Left(sp)));
+		rest.Set(rest.Mid(Min(sp+1, rest.Length())));
+	}
+	return w;
+}
+
 class CUi{
 public:
 	RWsSession iWs;
@@ -126,18 +140,24 @@ public:
 		iWs.Close();
 		iUp=EFalse;
 	}
-	// wraps at spaces, centred, as many lines as the box takes
+	// wraps at spaces, centred, as many lines as the box takes. words never break:
+	// one too wide for the margin takes the whole box, too wide for that goes small
 	void Centre(CFont* aFont, const TDesC& aText, const TRect& aBox, TRgb aColor){
 		if(!aFont || !aText.Length()){return;}
+		TInt maxw=aBox.Width()*7/8;
+		TInt word=Widest(aFont, aText);
+		if(word>aBox.Width() && iSmall && aFont!=iSmall){aFont=iSmall; word=Widest(aFont, aText);}
+		if(word>maxw){maxw=Min(word, aBox.Width());}
 		TPtrC line[4];
-		TInt n=0, lh=aFont->HeightInPixels()*6/5, maxw=aBox.Width()*7/8;
+		TInt n=0, lh=aFont->HeightInPixels()*6/5;
 		TPtrC rest(aText);
 		while(rest.Length() && n<4){
 			TInt fit=Max(aFont->TextCount(rest, maxw), 1);
 			TInt cut=rest.Length();
 			if(fit<rest.Length()){
 				cut=rest.Left(fit+1).LocateReverse(' ');
-				if(cut<=0){cut=fit;}
+				if(cut<=0){cut=rest.Locate(' ');}
+				if(cut<=0){cut=rest.Length();}
 			}
 			line[n++].Set(rest.Left(cut));
 			rest.Set(rest.Mid(cut));
@@ -311,8 +331,52 @@ static TInt HashFile(const TDesC& aName, TUint8* aBuf, unsigned char aSha[64],
 	return r;
 }
 
-static TInt Install(const struct e6ota_manifest& aM){
+static TInt WriteSmall(const TDesC& aName, const TDesC8& aData){
+	RFile f;
+	TInt r=f.Replace(gFs, aName, EFileWrite);
+	if(r!=KErrNone){return r;}
+	r=f.Write(aData);
+	if(r==KErrNone){r=f.Flush();}
+	f.Close();
+	return r;
+}
+
+static TInt RunBfixup(const TDesC& aArgs){
+	RProcess p;
+	TInt r=p.Create(KBfixup, aArgs);
+	if(r!=KErrNone){Lf(_L8("bfixup: create %d\n"), r); return r;}
+	TRequestStatus st;
+	p.Logon(st);
+	p.Resume();
+	User::WaitForRequest(st);
+	r=(p.ExitType()==EExitKill) ? p.ExitReason() : KErrDied;
+	p.Close();
+	return r;
+}
+
+// the e6bfix pair first: when it fails, nothing changes
+static TInt Install(const struct e6ota_manifest& aM, const TDesC8& aText){
+	TBool boot=EFalse;
+	for(TInt i=0; i<aM.nfiles; i++){boot|=e6ota_file_boot(&aM.file[i]);}
+	if(boot){
+		TBuf<48> mp(KNewDir);
+		mp.Append(_L("manifest.2"));
+		TInt r=WriteSmall(mp, aText);
+		TBuf<48> args(_L("install "));
+		args.Append(KNewDir);
+		if(r==KErrNone){r=RunBfixup(args);}
+		Lf(_L8("install e6bfix: %d\n"), r);
+		if(r!=KErrNone){return r;}
+		gFs.Delete(mp);
+	}
 	for(TInt i=0; i<aM.nfiles; i++){
+		if(e6ota_file_boot(&aM.file[i])){
+			TBuf<64> nw, name;
+			name.Copy(TPtrC8((const TUint8*)aM.file[i].name));
+			nw.Format(_L("%S%S"), &KNewDir(), &name);
+			gFs.Delete(nw);
+			continue;
+		}
 		TBuf<64> name, cur, old, nw;
 		name.Copy(TPtrC8((const TUint8*)aM.file[i].name));
 		cur.Format(_L("E:\\%S"), &name);
@@ -337,6 +401,9 @@ static TInt Install(const struct e6ota_manifest& aM){
 			TBuf<32> card;
 			card.Format(_L("%c:\\e6ota\\installed"), 'A'+d);
 			WriteSerial(card, aM.serial);
+			// e6-update: this cfw takes manifest.2
+			card.Format(_L("%c:\\e6ota\\format"), 'A'+d);
+			WriteSerial(card, 2);
 		}
 	}
 	gFs.FinaliseDrive(EDriveE, RFs::EFinal_RW);
@@ -581,7 +648,11 @@ static void UpdateMain(){
 	{
 		TPtr8 t=text->Des();
 		TBufSink sink(t);
-		r=net.Get(_L8("manifest"), 0, -1, sink);
+		r=net.Get(_L8("manifest.2"), 0, -1, sink);
+		if(r==KErrNotFound){
+			t.Zero();
+			r=net.Get(_L8("manifest"), 0, -1, sink);
+		}
 		if(r!=KErrNone){
 			msg.Format(_L("The server didn't answer (%d)"), r);
 			ui.Say(msg, sub, KAskSecs);
@@ -685,7 +756,7 @@ static void UpdateMain(){
 		}
 		if(r!=KErrNone){ui.Say(_L("The download is damaged"), _L("deleted it, try again"), KAskSecs); goto done;}
 		ui.Draw(_L("Installing"), ver, -1, KNullDesC);
-		r=Install(m);
+		r=Install(m, *text);
 		if(r!=KErrNone){
 			msg.Format(_L("Installing failed (%d)"), r);
 			ui.Say(msg, KNullDesC, KAskSecs);
@@ -701,16 +772,20 @@ done:
 	ui.Close();
 }
 
-static TBool FindStaged(TDes& aDir){
+// aManifest: the full path, manifest.2 when e6-update staged that
+static TBool FindStaged(TDes& aDir, TDes& aManifest){
 	TDriveList drives;
 	if(gFs.DriveList(drives)!=KErrNone){return EFalse;}
 	for(TInt d=EDriveD; d<EDriveZ; d++){
 		if(d==EDriveE || !drives[d]){continue;}
 		aDir.Copy(KStaged);
 		aDir[0]=(TText)('A'+d);
-		TBuf<32> m(aDir);
-		m.Append(_L("manifest"));
-		if(Exists(m)){return ETrue;}
+		aManifest.Copy(aDir);
+		aManifest.Append(_L("manifest.2"));
+		if(Exists(aManifest)){return ETrue;}
+		aManifest.SetLength(aDir.Length());
+		aManifest.Append(_L("manifest"));
+		if(Exists(aManifest)){return ETrue;}
 	}
 	return EFalse;
 }
@@ -741,9 +816,9 @@ static TInt Copy(const TDesC& aFrom, const TDesC& aTo, TUint8* aBuf, CUi& aUi,
 
 static void ApplyMain(){
 	TBuf<16> dir;
-	if(!FindStaged(dir)){L(_L8("apply: nothing staged\n")); return;}
-	TBuf<32> mpath(dir), bad(dir);
-	mpath.Append(_L("manifest"));
+	TBuf<32> mpath, bad;
+	if(!FindStaged(dir, mpath)){L(_L8("apply: nothing staged\n")); return;}
+	bad.Copy(dir);
 	bad.Append(_L("manifest.bad"));
 	TBuf8<16> d8;
 	d8.Copy(dir);
@@ -756,10 +831,10 @@ static void ApplyMain(){
 	TInt r=ReadSmall(mpath, t);
 	if(r==KErrNone){r=e6ota_manifest_open((const char*)t.Ptr(), t.Length(), e6ota_pubkey, &m);}
 	Lf(_L8("apply: manifest %d, serial %Lu\n"), r, r==KErrNone ? m.serial : 0);
-	User::Free(text);
 	if(r!=KErrNone){
 		gFs.Delete(bad);
 		gFs.Rename(mpath, bad);
+		User::Free(text);
 		User::Free(chunk);
 		return;
 	}
@@ -767,6 +842,7 @@ static void ApplyMain(){
 	if(m.serial<=installed){
 		Lf(_L8("apply: %Lu isn't newer than %Lu, dropping it\n"), m.serial, installed);
 		gFs.Delete(mpath);
+		User::Free(text);
 		User::Free(chunk);
 		return;
 	}
@@ -793,7 +869,8 @@ static void ApplyMain(){
 		Lf(_L8("apply: %s %d\n"), m.file[i].name, r);
 		done+=2*(TInt64)m.file[i].size;
 	}
-	if(r==KErrNone){r=Install(m);}
+	if(r==KErrNone){r=Install(m, *text);}
+	User::Free(text);
 	if(r==KErrNone){
 		for(TInt i=0; i<m.nfiles; i++){
 			TBuf<64> name, from;

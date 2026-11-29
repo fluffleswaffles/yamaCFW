@@ -26,6 +26,7 @@ struct e6ota_file{
 };
 
 struct e6ota_manifest{
+	int format;
 	unsigned long long serial;
 	char version[64];
 	char source[160];
@@ -50,6 +51,9 @@ int e6ota_manifest_open(const char *aText, int aLen, const unsigned char aKey[32
 void e6ota_sha512_init(struct e6ota_sha512 *c);
 void e6ota_sha512_update(struct e6ota_sha512 *c, const unsigned char *d, unsigned long n);
 void e6ota_sha512_final(struct e6ota_sha512 *c, unsigned char out[64]);
+
+/* format 2 only: e6bfix exe + ldd, go to C:\sys\bin (both or neither) */
+int e6ota_file_boot(const struct e6ota_file *aFile);
 
 int e6ota_file_check(const struct e6ota_file *aFile, unsigned long long aSize,
 	const unsigned char aSha512[64]);

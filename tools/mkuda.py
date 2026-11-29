@@ -161,9 +161,13 @@ def tree(image, where):
 
 
 def main():
-	out = Path(sys.argv[1]) if len(sys.argv) > 1 else CFW / "out/uda-e6cfw.fpsx"
-	raw = BASE.read_bytes()
-	base = fpsx.Fpsx.read(BASE)
+	args = sys.argv[1:]
+	src = BASE
+	if args[:1] == ["--base"]:
+		src, args = Path(args[1]), args[2:]
+	out = Path(args[0]) if args else CFW / "out/uda-e6cfw.fpsx"
+	raw = src.read_bytes()
+	base = fpsx.Fpsx.read(src)
 	image, first = fat_image(base)
 
 	with tempfile.TemporaryDirectory() as t:
@@ -174,7 +178,8 @@ def main():
 		               if p.startswith(REG + "/") and re.match(r"[0-9a-f]{8}$", p.split("/")[4])})
 		missing = set(REMOVE) - set(uids)
 		if missing:
-			raise SystemExit("not installed in the base: %s" % ["%08x" % u for u in missing])
+			raise SystemExit("%d of the %d packages to remove aren't installed in the base: %s"
+			                 % (len(missing), len(REMOVE), ["%08x" % u for u in sorted(missing)]))
 		own = {u: owned(img, u, files) for u in uids}
 		keep = set().union(*(own[u] for u in uids if u not in REMOVE))
 		doomed, shared = set(), set()

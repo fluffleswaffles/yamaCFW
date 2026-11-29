@@ -27,12 +27,6 @@ cleanup(){
 trap cleanup EXIT INT TERM
 
 say "checking $URL"
-wget -q -T 30 -O "$T/manifest" "$URL/manifest" || die "can't get $URL/manifest"
-"$VERIFY" "$T/manifest" > "$T/info" || die "the server's manifest doesn't verify, not using it"
-serial=$(sed -n 's/^serial //p' "$T/info")
-version=$(sed -n 's/^version //p' "$T/info")
-cfw=$(sed -n 's/^cfw //p' "$T/info")
-[ -n "$cfw" ] && say "newest cfw: e6cfw-${cfw% *} (${cfw#* }), flashing it needs a computer"
 
 # never the internal emmc
 card=
@@ -53,8 +47,19 @@ elif awk -v d="$card" '$1 == d {print $4; exit}' /proc/mounts | grep -q '^ro\b\|
 fi
 S="$dir/e6ota"
 
+# e6cfw-5 and newer write format 2 there: they install e6bfix too, from manifest.2
+M=manifest
+[ "$(cat "$S/format" 2>/dev/null)" = 2 ] && wget -q -T 30 -O "$T/manifest" "$URL/manifest.2" && M=manifest.2
+[ "$M" = manifest ] && { wget -q -T 30 -O "$T/manifest" "$URL/manifest" || die "can't get $URL/manifest"; }
+"$VERIFY" "$T/manifest" > "$T/info" || die "the server's $M doesn't verify, not using it"
+serial=$(sed -n 's/^serial //p' "$T/info")
+version=$(sed -n 's/^version //p' "$T/info")
+cfw=$(sed -n 's/^cfw //p' "$T/info")
+[ -n "$cfw" ] && say "newest cfw: e6cfw-${cfw% *} (${cfw#* }), flashing it needs a computer"
+
 installed=$(cat "$S/installed" 2>/dev/null || echo 0)
-staged=$(sed -n 's/^serial //p' "$S/manifest" 2>/dev/null || echo 0)
+staged=$(cat "$S/manifest.2" "$S/manifest" 2>/dev/null | sed -n 's/^serial //p' | sort -n | tail -1)
+staged=${staged:-0}
 say "server: $version (serial $serial), installed: $installed${staged:+, staged: $staged}"
 if [ "$serial" -le "$installed" ]; then say "up to date"; exit 0; fi
 if [ "$serial" -le "$staged" ]; then say "already staged, boot symbian to install it"; exit 0; fi
@@ -74,7 +79,7 @@ fi
 
 P="$S/.part"
 mkdir -p "$P"
-rm -f "$S/manifest"
+rm -f "$S/manifest" "$S/manifest.2"
 while read -r k name size path; do
 	[ "$k" = file ] || continue
 	say "downloading $name ($size bytes)"
@@ -86,8 +91,8 @@ while read -r k name size path; do
 done < "$T/info"
 rmdir "$P"
 sync
-cp "$T/manifest" "$S/manifest.new"
+cp "$T/manifest" "$S/$M.new"
 sync
-mv -f "$S/manifest.new" "$S/manifest"
+mv -f "$S/$M.new" "$S/$M"
 sync
 say "staged $version: reboot, symbian installs it before the boot menu"

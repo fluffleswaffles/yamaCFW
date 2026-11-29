@@ -210,9 +210,8 @@ def put(tree, path, data):
 	if old is not None and "children" in old:
 		fail("a directory already occupies this path")
 	e = old if old is not None else new_entry(name, False)
-	e["raw"][2:18] = bytes(16)
-	head = bytes(data[:16]).ljust(16, b"\0")
-	e["raw"][2:18] = head
+	# the first 16 bytes (the UIDs), short files padded with 0xff as Nokia's builder does
+	e["raw"][2:18] = bytes(data[:16]).ljust(16, b"\xff")
 	e["data"] = bytes(data)
 	e.pop("kind", None)
 	e.pop("copies", None)

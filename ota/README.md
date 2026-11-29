@@ -38,6 +38,16 @@ cfw <number> <url>                optional, the newest e6cfw
 sig <ed25519 over everything above>
 ```
 
+`manifest.2` is the same release for e6cfw-5 and newer. It starts with `e6ota 2`, and it may add the Linux loader (e6bfix) to the two files above, always both of the pair:
+
+```
+file e6bfix.exe <size> <sha512> 2026112801/e6bfix.exe     e6bfix_0xe1000024.exe
+file e6bfix.ldd <size> <sha512> 2026112801/e6bfix.ldd
+```
+
+Clients before e6cfw-5 only know `manifest`. They refuse any other file name, so the e6bfix lines can't go there.
+The new clients read `manifest.2` first and use `manifest` when the server has none.
+
 ### Once
 
 ```sh
@@ -50,12 +60,14 @@ cp ~/e6ota-key/e6ota.pub ~/e6ota-key/e6ota_key.c ota/key/   # the public half, i
 ### Every release
 
 ```sh
-python3 ota/server/e6ota.py publish --key ~/e6ota-key/e6ota.key --version "rapuyama 2026-11-28" www/ Image e6.dtb
+python3 ota/server/e6ota.py publish --key ~/e6ota-key/e6ota.key --version "rapuyama 2026-11-28" \
+	[--bfix e6bfix_0xe1000024.exe e6bfix.ldd] www/ Image e6.dtb
 python3 ota/server/e6ota.py verify --pub ota/key/e6ota.pub http://your.server/e6ota/
 python3 ota/server/e6ota.py prune www/ --keep 3
 ```
 
-`publish` makes the release folder first and replaces `manifest` atomically last. Publish locally and `rsync` the folder to the server, or run it there with the key copied in only for the occasion.
+`publish` makes the release folder first and replaces `manifest.2`, then `manifest`, atomically last.
+On GitHub, attach the pair as the assets `e6bfix.exe` and `e6bfix.ldd`, and the workflow signs it into `e6ota-manifest.2`. Publish locally and `rsync` the folder to the server, or run it there with the key copied in only for the occasion.
 
 The serial is `yyyymmddNN`, and clients refuse anything not newer than what they have: an old signed release can't be pushed back onto a phone. To roll back on purpose, publish the old files again as a new release.
 
@@ -70,7 +82,17 @@ The app is in the menu, and also in ROM with the CFW.
 How it installs:
 1. Downloads go to `E:\e6ota\new\`. A stopped or broken download resumes on the next run.
 2. Each file is checked against the manifest.
-3. Then `E:\Image` → `E:\Image.old` and the new one → `E:\Image`, the same for `e6.dtb`, then the serial → `E:\e6ota\installed`.
+3. With an e6bfix pair, it goes in first, through `e6bfixup`. When that fails, nothing changes.
+4. Then `E:\Image` → `E:\Image.old` and the new one → `E:\Image`, the same for `e6.dtb`, then the serial → `E:\e6ota\installed`.
+
+### e6bfixup
+
+e6boot starts `C:\sys\bin\e6bfix_0xe1000024.exe` when it's there, else the ROM's, and the loader takes `e6bfix.ldd` from C: first too.
+Writing `C:\sys\bin` needs TCB, and a TCB process may only load TCB DLLs, which Nokia's network DLLs aren't. So the app can't do it itself. A small ROM exe, `e6bfixup_0xe1000096.exe` (TCB + AllFiles, links only euser and efsrv), does:
+- `install <dir>`: checks the signature of `<dir>manifest.2` itself, copies the pair into `C:\sys\bin` as `.new`, checks the copies there (nothing without TCB can change them), then replaces both. A half-replaced pair is removed, so the ROM pair runs.
+- It refuses a serial older than the last pair it installed (`C:\private\e1000096\serial`), so a signed old loader can't be put back.
+- When the release's pair is the ROM's own, it removes the C: copies.
+- `revert`: removes the C: pair, and the ROM's runs again.
 
 The log is `C:\e6ota.log`.
 
@@ -78,6 +100,7 @@ The log is `C:\e6ota.log`.
 
 Linux never writes the phone's mass memory (Symbian's `E:`), so it **stages** instead:
 1. Downloads and verifies into the SD card's FAT partition, `<card>\e6ota\`. The manifest is written last.
+   It's `manifest.2` (with e6bfix) when `<card>\e6ota\format` says `2`, which e6cfw-5 and newer write there. On older CFWs it stays `manifest`.
 2. At the next boot, before the menu, e6boot runs `e6ota apply`.
 3. It checks the staged files again, copies them to `E:`, checks the copy, installs it like the app does, and removes the staging.
 
@@ -106,5 +129,6 @@ Usage:
 - SHA-512 against Python's on every block edge and chunking;
 - a release signed by the server tool verifies;
 - tampered releases fail: a manifest byte or a file bit changed, a truncated file, the wrong key, foreign file names, paths out of the release, a newer format.
+- format 2: the e6bfix pair is accepted only in `manifest.2` and only as a pair. A release with e6bfix gets `manifest` without it and `manifest.2` with it.
 
 `ota/linux/build.sh` output also runs under `qemu-arm`.

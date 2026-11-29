@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# e6ota: the "Linux update" app, its registration, and a sis for testing from C:
+# e6ota: the "Linux update" app, its registration, a sis for testing from C:, and e6bfixup
 # the key: ota/key/e6ota_key.c, or E6OTA_KEY=<dir with it>. the server: ota/server.url, or E6OTA_URL
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CFW="$(cd "$HERE/../.." && pwd)"
@@ -16,6 +16,10 @@ echo "e6ota: server $URL"
 symexe e6ota 0xe1000095 NetworkServices+NetworkControl+DiskAdmin+SwEvent \
 	"$HERE/e6ota_app.cpp $CFW/ota/c/e6ota.c $CFW/ota/c/tweetnacl.c $KEY/e6ota_key.c $OUT/e6ota_url.c" \
 	"EFSRV WS32 GDI ESOCK" 0x5000 0x1000,0x200000
+
+# writes C:\sys\bin, so nothing but euser + efsrv may come in
+symexe e6bfixup 0xe1000096 TCB+AllFiles \
+	"$HERE/e6bfixup_app.cpp $CFW/ota/c/e6ota.c $CFW/ota/c/tweetnacl.c $KEY/e6ota_key.c" "EFSRV"
 
 A="$OUT/app"
 rm -rf "$A"

@@ -11,7 +11,9 @@ void randombytes(u8 *x, u64 n){
 	for(i = 0; i < n; i++){x[i] = 0;}
 }
 
-static const char *const e6ota_names[] = {"Image", "e6.dtb"};
+/* format 1 knows the first two; boot files from index 2 */
+static const char *const e6ota_names[] = {"Image", "e6.dtb", "e6bfix.exe", "e6bfix.ldd"};
+#define E6OTA_BOOT 2
 
 static const u8 sha512_iv[64] = {
 	0x6a,0x09,0xe6,0x67,0xf3,0xbc,0xc9,0x08, 0xbb,0x67,0xae,0x85,0x84,0xca,0xa7,0x3b,
@@ -122,7 +124,7 @@ static int text(const char *s, int n, char *out, int max, int aWord){
 
 static int parse(const char *t, int len, struct e6ota_manifest *m){
 	const char *p = t, *end = t + len;
-	int line = 0, have_serial = 0, have_version = 0, have_source = 0, have_cfw = 0;
+	int line = 0, have_serial = 0, have_version = 0, have_source = 0, have_cfw = 0, boot = 0;
 	m->nfiles = 0;
 	m->version[0] = 0;
 	m->source[0] = 0;
@@ -137,7 +139,8 @@ static int parse(const char *t, int len, struct e6ota_manifest *m){
 		w = q;
 		n = word(&q, e);
 		if(line == 0){
-			if(!same(w, "e6ota", n) || e - q != 1 || *q != '1'){return E6OTA_FORMAT;}
+			if(!same(w, "e6ota", n) || e - q != 1 || (*q != '1' && *q != '2')){return E6OTA_FORMAT;}
+			m->format = *q - '0';
 		}
 		else if(same(w, "serial", n)){
 			if(have_serial++ || number(q, (int)(e - q), &m->serial)){return E6OTA_FORMAT;}
@@ -166,8 +169,8 @@ static int parse(const char *t, int len, struct e6ota_manifest *m){
 			path = q; lp = word(&q, e);
 			if(q != e || lh != 128 || lp >= (int)sizeof(f->path) || !safe_path(path, lp)){return E6OTA_FORMAT;}
 			if(number(size, ls, &f->size) || unhex(hash, 64, f->sha512)){return E6OTA_FORMAT;}
-			for(i = 0; i < (int)(sizeof(e6ota_names) / sizeof(e6ota_names[0])); i++){
-				if(same(name, e6ota_names[i], ln)){known = 1;}
+			for(i = 0; i < (m->format == 1 ? E6OTA_BOOT : (int)(sizeof(e6ota_names) / sizeof(e6ota_names[0]))); i++){
+				if(same(name, e6ota_names[i], ln)){known = 1; boot += i >= E6OTA_BOOT;}
 			}
 			if(!known){return E6OTA_NAME;}
 			for(i = 0; i < m->nfiles; i++){
@@ -183,6 +186,7 @@ static int parse(const char *t, int len, struct e6ota_manifest *m){
 		line++;
 		p = e + 1;
 	}
+	if(boot == 1){return E6OTA_NAME;}
 	return have_serial && have_version && m->nfiles ? E6OTA_OK : E6OTA_FORMAT;
 }
 
@@ -196,6 +200,15 @@ int e6ota_manifest_open(const char *t, int len, const u8 key[32], struct e6ota_m
 	for(i = 0; i < body; i++){sm[64 + i] = (u8)t[i];}
 	if(crypto_sign_open(msg, &mlen, sm, (u64)(64 + body), key) != 0){return E6OTA_SIGNATURE;}
 	return parse(t, body, m);
+}
+
+int e6ota_file_boot(const struct e6ota_file *f){
+	int i, n;
+	for(i = E6OTA_BOOT; i < (int)(sizeof(e6ota_names) / sizeof(e6ota_names[0])); i++){
+		for(n = 0; e6ota_names[i][n] && e6ota_names[i][n] == f->name[n]; n++){}
+		if(!e6ota_names[i][n] && !f->name[n]){return 1;}
+	}
+	return 0;
 }
 
 int e6ota_file_check(const struct e6ota_file *f, unsigned long long size, const u8 sha[64]){

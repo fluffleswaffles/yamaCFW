@@ -99,6 +99,18 @@ static void Touch(const TDesC& aName){
 	if(f.Replace(gFs, aName, EFileWrite)==KErrNone){f.Close();}
 }
 
+static TInt Widest(CFont* aFont, const TDesC& aText){
+	TInt w=0;
+	TPtrC rest(aText);
+	while(rest.Length()){
+		TInt sp=rest.Locate(' ');
+		if(sp<0){sp=rest.Length();}
+		w=Max(w, aFont->TextWidthInPixels(rest.Left(sp)));
+		rest.Set(rest.Mid(Min(sp+1, rest.Length())));
+	}
+	return w;
+}
+
 class CScreen{
 public:
 	RWsSession iWs;
@@ -163,18 +175,24 @@ public:
 		iWs.Close();
 	}
 
-	// wraps at spaces, centred, as many lines as the box takes
+	// wraps at spaces, centred, as many lines as the box takes. words never break:
+	// one too wide for the margin takes the whole box, too wide for that goes small
 	void Centre(CFont* aFont, const TDesC& aText, const TRect& aBox, TRgb aColor){
 		if(!aFont || !aText.Length()){return;}
+		TInt maxw=aBox.Width()*7/8;
+		TInt word=Widest(aFont, aText);
+		if(word>aBox.Width() && iSmall && aFont!=iSmall){aFont=iSmall; word=Widest(aFont, aText);}
+		if(word>maxw){maxw=Min(word, aBox.Width());}
 		TPtrC line[4];
-		TInt n=0, lh=aFont->HeightInPixels()*6/5, maxw=aBox.Width()*7/8;
+		TInt n=0, lh=aFont->HeightInPixels()*6/5;
 		TPtrC rest(aText);
 		while(rest.Length() && n<4){
 			TInt fit=Max(aFont->TextCount(rest, maxw), 1);
 			TInt cut=rest.Length();
 			if(fit<rest.Length()){
 				cut=rest.Left(fit+1).LocateReverse(' ');
-				if(cut<=0){cut=fit;}
+				if(cut<=0){cut=rest.Locate(' ');}
+				if(cut<=0){cut=rest.Length();}
 			}
 			line[n++].Set(rest.Left(cut));
 			rest.Set(rest.Mid(cut));

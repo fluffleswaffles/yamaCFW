@@ -60,8 +60,28 @@ H=$(printf '%0128d' 0)
 sign "e6ota 1\nserial 5\nversion x\nfile evil.exe 1 $H 5/evil.exe\n" > "$T/m"; expect 1 "a file name it doesn't install" "$T/verify" "$T/m"
 sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H 5/Image\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 1 "the same name twice" "$T/verify" "$T/m"
 sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H ../../Image\n" > "$T/m"; expect 1 "a path out of the release" "$T/verify" "$T/m"
-sign "e6ota 2\nserial 5\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 1 "a newer manifest format" "$T/verify" "$T/m"
+sign "e6ota 3\nserial 5\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 1 "a newer manifest format" "$T/verify" "$T/m"
+sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H 5/Image\nfile e6bfix.exe 1 $H 5/e6bfix.exe\nfile e6bfix.ldd 1 $H 5/e6bfix.ldd\n" > "$T/m"; expect 1 "boot files in a format 1 manifest" "$T/verify" "$T/m"
+sign "e6ota 2\nserial 5\nversion x\nfile Image 1 $H 5/Image\nfile e6bfix.exe 1 $H 5/e6bfix.exe\n" > "$T/m"; expect 1 "half the e6bfix pair" "$T/verify" "$T/m"
+sign "e6ota 2\nserial 5\nversion x\nfile Image 1 $H 5/Image\nfile e6bfix.exe 1 $H 5/e6bfix.exe\nfile e6bfix.ldd 1 $H 5/e6bfix.ldd\n" > "$T/m"; expect 0 "format 2 with the pair" "$T/verify" "$T/m"
+sign "e6ota 2\nserial 5\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 0 "format 2 without boot files" "$T/verify" "$T/m"
 sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H 5/Image" > "$T/m"; expect 1 "a line without lf" "$T/verify" "$T/m"
 sign "e6ota 1\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 1 "no serial" "$T/verify" "$T/m"
 sign "e6ota 1\nserial 5\nversion x\nfile Image 1 $H 5/Image\n" > "$T/m"; expect 0 "a minimal valid one" "$T/verify" "$T/m"
+
+# a release with e6bfix: manifest for the old clients, manifest.2 with the pair for the new
+head -c 14000 /dev/urandom > "$T/e6bfix_0xe1000024.exe"
+head -c 19000 /dev/urandom > "$T/e6bfix.ldd"
+python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 2" --bfix "$T/e6bfix_0xe1000024.exe" "$T/e6bfix.ldd" \
+	"$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
+S2=$(sed -n 's/^serial //p' "$T/www/manifest")
+[ "$S2" -gt "$S" ] && [ "$(sed -n 's/^serial //p' "$T/www/manifest.2")" = "$S2" ] || fail "both manifests at the new serial"
+grep -q e6bfix "$T/www/manifest" && fail "boot files in the old clients' manifest"
+"$T/verify" "$T/www/manifest.2" "$T/www/$S2" | grep -q "^file e6bfix.ldd 19000 " || fail "manifest.2 lists the ldd"
+cmp -s "$T/www/$S2/e6bfix.exe" "$T/e6bfix_0xe1000024.exe" || fail "the exe published as e6bfix.exe"
+python3 "$HERE/server/e6ota.py" verify --pub "$T/key/e6ota.pub" "$T/www" | grep -q "e6bfix.exe .* ok" || fail "server verify of manifest.2"
+echo "ok release with e6bfix: manifest + manifest.2 (serial $S2)"
+python3 "$HERE/server/e6ota.py" publish --key "$T/key/e6ota.key" --version "test 3" "$T/www" "$T/Image" "$T/e6.dtb" >/dev/null
+"$T/verify" "$T/www/manifest.2" | grep -q e6bfix && fail "a release without e6bfix still lists it"
+echo "ok a later release without e6bfix: manifest.2 has none"
 echo "all ok"
